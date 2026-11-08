@@ -1,17 +1,27 @@
-extern crate itertools;
-extern crate redis_module;
-extern crate redismodule_cmd_procmacros;
-
 #[cfg(feature = "docgen")]
 pub use redismodule_cmd_procmacros::rediscmd_doc;
 
-use std::any::{type_name, Any};
+use std::any::{Any, type_name};
 use std::collections::HashMap;
 use std::fmt::Debug;
 
 use dyn_clonable::*;
-use itertools::Itertools;
-use redis_module::{parse_float, parse_integer, parse_unsigned_integer, RedisError};
+use redis_module::RedisError;
+
+fn parse_unsigned_integer(arg: &str) -> Result<u64, RedisError> {
+    arg.parse()
+        .map_err(|_| RedisError::String(format!("Couldn't parse as unsigned integer: {}", arg)))
+}
+
+fn parse_integer(arg: &str) -> Result<i64, RedisError> {
+    arg.parse()
+        .map_err(|_| RedisError::String(format!("Couldn't parse as integer: {}", arg)))
+}
+
+fn parse_float(arg: &str) -> Result<f64, RedisError> {
+    arg.parse()
+        .map_err(|_| RedisError::String(format!("Couldn't parse as float: {}", arg)))
+}
 
 #[macro_use]
 mod macros;
@@ -75,7 +85,7 @@ macro_rules! parse_arg {
                             return Err(RedisError::String(format!(
                                 "{} is not a supported type",
                                 $arg.type_name
-                            )))
+                            )));
                         }
                     }
                 }
@@ -120,11 +130,18 @@ impl Command {
         }
     }
 
-    pub fn parse_args(
+    /// Parse command arguments. Accepts anything that renders as text, such as
+    /// the `Vec<RedisString>` that redis-module command handlers receive, or
+    /// plain `String`s.
+    pub fn parse_args<I>(
         &self,
-        raw_args: Vec<String>,
-    ) -> Result<HashMap<&'static str, Box<dyn Value>>, RedisError> {
-        let mut raw_args = raw_args.into_iter();
+        raw_args: I,
+    ) -> Result<HashMap<&'static str, Box<dyn Value>>, RedisError>
+    where
+        I: IntoIterator,
+        I::Item: ToString,
+    {
+        let mut raw_args = raw_args.into_iter().map(|a| a.to_string());
         match raw_args.next() {
             Some(cmd_name) => {
                 if cmd_name.to_lowercase() != self.name {
@@ -282,43 +299,19 @@ impl<T: Any + Debug + Clone> Value for T {
     }
 
     fn as_stringvec(self: Box<Self>) -> Result<Vec<String>, RedisError> {
-        self.as_vec()?
-            .into_iter()
-            .map(|x| x.as_string())
-            .fold_results(Vec::new(), |mut a, b| {
-                a.push(b);
-                a
-            })
+        self.as_vec()?.into_iter().map(|x| x.as_string()).collect()
     }
 
     fn as_u64vec(self: Box<Self>) -> Result<Vec<u64>, RedisError> {
-        self.as_vec()?
-            .into_iter()
-            .map(|x| x.as_u64())
-            .fold_results(Vec::new(), |mut a, b| {
-                a.push(b);
-                a
-            })
+        self.as_vec()?.into_iter().map(|x| x.as_u64()).collect()
     }
 
     fn as_i64vec(self: Box<Self>) -> Result<Vec<i64>, RedisError> {
-        self.as_vec()?
-            .into_iter()
-            .map(|x| x.as_i64())
-            .fold_results(Vec::new(), |mut a, b| {
-                a.push(b);
-                a
-            })
+        self.as_vec()?.into_iter().map(|x| x.as_i64()).collect()
     }
 
     fn as_f64vec(self: Box<Self>) -> Result<Vec<f64>, RedisError> {
-        self.as_vec()?
-            .into_iter()
-            .map(|x| x.as_f64())
-            .fold_results(Vec::new(), |mut a, b| {
-                a.push(b);
-                a
-            })
+        self.as_vec()?.into_iter().map(|x| x.as_f64()).collect()
     }
 }
 
@@ -450,7 +443,7 @@ mod tests {
 
         let raw_args = vec!["test".to_owned()];
         let parsed = cmd.parse_args(raw_args);
-        assert_eq!(parsed.is_err(), true);
+        assert!(parsed.is_err());
 
         let raw_args = vec![
             "test".to_owned(),
@@ -461,8 +454,8 @@ mod tests {
             "3.00".to_owned(),
         ];
         let parsed = cmd.parse_args(raw_args);
-        assert_eq!(parsed.is_ok(), true);
-        assert_eq!(parsed.is_err(), false);
+        assert!(parsed.is_ok());
+        assert!(!parsed.is_err());
 
         let mut parsed = parsed.unwrap();
         assert_eq!(
@@ -495,7 +488,7 @@ mod tests {
 
         let raw_args = vec!["test".to_owned(), "bar".to_owned(), "1".to_owned()];
         let parsed = cmd.parse_args(raw_args);
-        assert_eq!(parsed.is_err(), true);
+        assert!(parsed.is_err());
 
         let raw_args = vec![
             "test".to_owned(),
@@ -512,8 +505,8 @@ mod tests {
             "buzz".to_owned(),
         ];
         let parsed = cmd.parse_args(raw_args);
-        assert_eq!(parsed.is_ok(), true);
-        assert_eq!(parsed.is_err(), false);
+        assert!(parsed.is_ok());
+        assert!(!parsed.is_err());
 
         let mut parsed = parsed.unwrap();
         assert_eq!(

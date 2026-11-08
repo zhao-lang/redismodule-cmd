@@ -2,9 +2,9 @@ extern crate proc_macro;
 use proc_macro::TokenStream;
 
 use syn::parse::Parser;
-use syn::{punctuated, Expr, ItemConst, Token};
+use syn::{Expr, Token, punctuated};
 
-use std::fs::{create_dir_all, remove_file, OpenOptions};
+use std::fs::{OpenOptions, create_dir_all, remove_file};
 use std::io::prelude::*;
 use std::path::Path;
 
@@ -15,6 +15,8 @@ struct Command {
     args: Vec<Arg>,
 }
 
+// arg_type, data_type and kind are parsed but not yet rendered in the docs.
+#[allow(dead_code)]
 #[derive(Debug)]
 struct Arg {
     name: String,
@@ -29,15 +31,8 @@ struct Arg {
 pub fn rediscmd_doc(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut output = String::new();
 
-    let parsed: ItemConst = syn::parse(item.clone()).unwrap();
-    if let Expr::Macro(mac) = *parsed.expr {
-        for token in mac.mac.tokens.into_iter() {
-            if let proc_macro2::TokenTree::Group(g) = token {
-                let cmd = parse_command(g.stream());
-                output = stringify_command(cmd);
-                break;
-            }
-        }
+    if let Some(body) = find_command(item.clone().into()) {
+        output = stringify_command(parse_command(body));
     }
 
     let filepath = Path::new("doc").join("COMMAND_REFERENCE_GEN.md");
@@ -62,6 +57,31 @@ pub fn rediscmd_doc(attr: TokenStream, item: TokenStream) -> TokenStream {
     };
 
     item
+}
+
+/// Find the body of the first `command!{...}` invocation anywhere in `tokens`.
+///
+/// Searching recursively keeps this independent of how `thread_local!` (or any
+/// other wrapper) expands the item the attribute is attached to.
+fn find_command(tokens: proc_macro2::TokenStream) -> Option<proc_macro2::TokenStream> {
+    use proc_macro2::TokenTree;
+
+    let tts: Vec<TokenTree> = tokens.into_iter().collect();
+    for (i, tt) in tts.iter().enumerate() {
+        if let (TokenTree::Ident(id), Some(TokenTree::Punct(p)), Some(TokenTree::Group(g))) =
+            (tt, tts.get(i + 1), tts.get(i + 2))
+            && id == "command"
+            && p.as_char() == '!'
+        {
+            return Some(g.stream());
+        }
+        if let TokenTree::Group(g) = tt
+            && let Some(body) = find_command(g.stream())
+        {
+            return Some(body);
+        }
+    }
+    None
 }
 
 fn parse_command(tokens: proc_macro2::TokenStream) -> Command {
@@ -109,28 +129,27 @@ fn parse_args(tokens: proc_macro2::TokenStream) -> Vec<Arg> {
             let mut cursor = parsed.iter();
 
             let name_expr = cursor.next().unwrap();
-            if let Expr::Lit(l) = name_expr {
-                if let syn::Lit::Str(s) = &l.lit {
-                    name = s.value()
-                }
+            if let Expr::Lit(l) = name_expr
+                && let syn::Lit::Str(s) = &l.lit
+            {
+                name = s.value()
             }
 
             let desc_expr = cursor.next().unwrap();
-            if let Expr::Lit(l) = desc_expr {
-                if let syn::Lit::Str(s) = &l.lit {
-                    desc = s.value()
-                }
+            if let Expr::Lit(l) = desc_expr
+                && let syn::Lit::Str(s) = &l.lit
+            {
+                desc = s.value()
             }
 
             let at_expr = cursor.next().unwrap();
             if let Expr::Path(p) = at_expr {
                 let mut segs = p.path.segments.iter();
-                if let Some(seg) = segs.next() {
-                    if &seg.ident.to_string() == "ArgType" {
-                        if let Some(t) = segs.next() {
-                            arg_type = t.ident.to_string();
-                        }
-                    }
+                if let Some(seg) = segs.next()
+                    && &seg.ident.to_string() == "ArgType"
+                    && let Some(t) = segs.next()
+                {
+                    arg_type = t.ident.to_string();
                 }
             }
 
@@ -145,22 +164,21 @@ fn parse_args(tokens: proc_macro2::TokenStream) -> Vec<Arg> {
             let kind_expr = cursor.next().unwrap();
             if let Expr::Path(p) = kind_expr {
                 let mut segs = p.path.segments.iter();
-                if let Some(seg) = segs.next() {
-                    if &seg.ident.to_string() == "Collection" {
-                        if let Some(t) = segs.next() {
-                            kind = t.ident.to_string();
-                        }
-                    }
+                if let Some(seg) = segs.next()
+                    && &seg.ident.to_string() == "Collection"
+                    && let Some(t) = segs.next()
+                {
+                    kind = t.ident.to_string();
                 }
             }
 
             let default_expr = cursor.next().unwrap();
             if let Expr::Path(p) = default_expr {
                 let mut segs = p.path.segments.iter();
-                if let Some(seg) = segs.next() {
-                    if &seg.ident.to_string() == "None" {
-                        optional = false;
-                    }
+                if let Some(seg) = segs.next()
+                    && &seg.ident.to_string() == "None"
+                {
+                    optional = false;
                 }
             }
 

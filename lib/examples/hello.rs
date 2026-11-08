@@ -1,11 +1,5 @@
-#[macro_use]
-extern crate redis_module;
-
-#[macro_use]
-extern crate redismodule_cmd;
-
-use redis_module::{Context, RedisError, RedisResult, RedisValue};
-use redismodule_cmd::{rediscmd_doc, ArgType, Collection, Command};
+use redis_module::{Context, RedisResult, RedisString, RedisValue, redis_module};
+use redismodule_cmd::{ArgType, Collection, Command, command, rediscmd_doc};
 
 thread_local! {
     #[rediscmd_doc(clean)]
@@ -21,7 +15,17 @@ thread_local! {
     };
 }
 
-fn hello_foo(_: &Context, args: Vec<String>) -> RedisResult {
+fn hello_foo(_: &Context, args: Vec<RedisString>) -> RedisResult {
+    hello_foo_impl(args)
+}
+
+// Generic over the argument type so the tests can pass plain strings without
+// a running Redis server.
+fn hello_foo_impl<I>(args: I) -> RedisResult
+where
+    I: IntoIterator,
+    I::Item: ToString,
+{
     let mut parsed = CMD.with(|cmd| cmd.parse_args(args))?;
 
     let input = parsed.remove("input").unwrap().as_string()?;
@@ -36,17 +40,29 @@ fn hello_foo(_: &Context, args: Vec<String>) -> RedisResult {
     response.push(opt.into());
     response.push(vec1.iter().sum::<i64>().into());
 
-    return Ok(response.into());
+    Ok(response.into())
 }
 
 //////////////////////////////////////////////////////
 
+// The Redis allocator only exists inside a running Redis server, so unit tests
+// fall back to the system allocator.
+#[cfg(not(test))]
+type Alloc = redis_module::alloc::RedisAlloc;
+#[cfg(not(test))]
+const ALLOC: Alloc = redis_module::alloc::RedisAlloc;
+#[cfg(test)]
+type Alloc = std::alloc::System;
+#[cfg(test)]
+const ALLOC: Alloc = std::alloc::System;
+
 redis_module! {
     name: "hello",
     version: 1,
+    allocator: (Alloc, ALLOC),
     data_types: [],
     commands: [
-        ["hello.foo", hello_foo, "", 0, 0, 0],
+        ["hello.foo", hello_foo, "", 0, 0, 0, ""],
     ],
 }
 
@@ -55,13 +71,10 @@ redis_module! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use redis_module::RedisValue;
+    use redis_module::RedisError;
 
     fn run_hello_foo(args: &[&str]) -> RedisResult {
-        hello_foo(
-            &Context::dummy(),
-            args.iter().map(|v| String::from(*v)).collect(),
-        )
+        hello_foo_impl(args)
     }
 
     #[test]
