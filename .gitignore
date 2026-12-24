@@ -11,3 +11,4 @@ Cargo.lock
 
 /.vscode/
 /doc/COMMAND_REFERENCE_GEN.md
+/coverage/
