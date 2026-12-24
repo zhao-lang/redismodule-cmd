@@ -33,7 +33,11 @@ let input = parsed.remove("arg name").unwrap().as_string|as_u64|as_i64|as_f64().
 
 ### Auto-generation of Command Reference
 
-> :warning: **requires nightly rust**
+Requires the `docgen` feature:
+
+```toml
+redismodule_cmd = { version = "0.3", features = ["docgen"] }
+```
 
 The `rediscmd_doc` attribute marks a command for auto-generate of command reference.
 The command reference is generated on build to `./doc/COMMAND_REFERENCE_GEN.md`.
@@ -41,15 +45,20 @@ The attribute takes an optional arg, e.g. `#[rediscmd_doc(clean)]` to clear the 
 before generating command reference.
 
 ```rust
-#[rediscmd_doc]
-let cmd = command!{
-    name: "command name",
-    desc: "command description",
-    args: [
-        ...
-    ],
+thread_local! {
+    #[rediscmd_doc]
+    static CMD: Command = command!{
+        name: "command name",
+        desc: "command description",
+        args: [
+            ...
+        ],
+    };
 }
 ```
+
+The attribute has to be on an item such as a `static`; stable Rust doesn't allow it
+on a `let` statement.
 
 ## Examples
 

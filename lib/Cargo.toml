@@ -1,6 +1,6 @@
 [package]
 name = "redismodule_cmd"
-version = "0.2.0"
+version = "0.3.0"
 authors = ["Zhao Lang <eltoshan@gmail.com>"]
 edition = "2024"
 rust-version = "1.88"
@@ -22,6 +22,6 @@ required-features = [ "docgen" ]
 [dependencies]
 redis-module = "2"
 dyn-clonable = "0.9"
-redismodule_cmd_procmacros = { path = "../procmacros", version = "0.2.0" }
+redismodule_cmd_procmacros = { path = "../procmacros", version = "0.3.0" }
 
 
