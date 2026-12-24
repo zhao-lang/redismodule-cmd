@@ -1,0 +1,146 @@
+name: Release
+
+# Bumps the version of both crates, pushes the bump to master, then publishes
+# to crates.io and tags the release.
+#
+# Authentication uses crates.io trusted publishing, so no token is stored here.
+# Each crate must list this repository and `release.yml` as a trusted publisher
+# in its crates.io settings.
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version part to increment ("none" publishes the current version, or retries a failed publish)
+        type: choice
+        options: [ patch, minor, major, none ]
+        default: patch
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.push.outputs.sha }}
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install stable toolchain
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Install libclang (needed by redis-module bindgen)
+      run: sudo apt-get update && sudo apt-get install -y libclang-dev
+
+    - name: Set version
+      id: version
+      env:
+        BUMP: ${{ inputs.bump }}
+      run: |
+        versions=$(cargo metadata --no-deps --format-version 1 | jq -r '[.packages[].version] | unique | join(" ")')
+        if ! [[ "$versions" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+          echo "::error::Expected both crates to share one x.y.z version, found: $versions"
+          exit 1
+        fi
+        major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+
+        case "$BUMP" in
+          major) new="$((major + 1)).0.0" ;;
+          minor) new="$major.$((minor + 1)).0" ;;
+          patch) new="$major.$minor.$((patch + 1))" ;;
+          none)  new="$versions" ;;
+        esac
+
+        if [ "$new" != "$versions" ]; then
+          sed -i -E "s/^version = \".*\"/version = \"$new\"/" lib/Cargo.toml procmacros/Cargo.toml
+          sed -i -E "/^redismodule_cmd_procmacros = /s/version = \"[^\"]*\"/version = \"$new\"/" lib/Cargo.toml
+          sed -i -E "/^redismodule_cmd = /s/version = \"[^\"]*\"/version = \"${new%.*}\"/" README.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Release v$new"
+        fi
+        echo "version=$new" >> "$GITHUB_OUTPUT"
+
+    - name: Run tests
+      run: |
+        cargo test --all-features
+        cargo test --example hello --features docgen --manifest-path lib/Cargo.toml
+
+    - name: Check that both crates package and build
+      run: cargo package --workspace
+
+    # Pushed before publishing: if master moved or rejects the push, the release
+    # stops here, while nothing irreversible has happened.
+    - name: Push version bump
+      id: push
+      run: |
+        git push origin HEAD:master
+        echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  publish:
+
+    needs: prepare
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+      id-token: write
+
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: ${{ needs.prepare.outputs.sha }}
+
+    - name: Install stable toolchain
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Authenticate with crates.io
+      id: auth
+      uses: rust-lang/crates-io-auth-action@v1
+
+    # --no-verify because `prepare` already built the packages; it also keeps the
+    # token away from dependencies' build scripts.
+    - name: Publish
+      env:
+        CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        VERSION: ${{ needs.prepare.outputs.version }}
+      run: |
+        # redismodule_cmd depends on redismodule_cmd_procmacros, so it goes last
+        for crate in redismodule_cmd_procmacros redismodule_cmd; do
+          index=$(curl -fsS --retry 3 "https://index.crates.io/re/di/$crate")
+          if jq -e -s --arg v "$VERSION" 'any(.vers == $v)' <<< "$index" > /dev/null; then
+            echo "$crate $VERSION is already published, skipping"
+          else
+            cargo publish --no-verify --package "$crate"
+          fi
+        done
+
+    - name: Tag release
+      env:
+        VERSION: ${{ needs.prepare.outputs.version }}
+      run: |
+        if [ -z "$(git ls-remote --tags origin "refs/tags/v$VERSION")" ]; then
+          git tag "v$VERSION"
+          git push origin "v$VERSION"
+        fi
